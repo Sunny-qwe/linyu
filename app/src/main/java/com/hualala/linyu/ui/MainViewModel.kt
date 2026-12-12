@@ -1433,10 +1433,15 @@ class MainViewModel : ViewModel() {
     fun stopShower(skipNetwork: Boolean = false) {
         if (!isShowering || isStopping) return
         val snCode = showerSnCode ?: return
-        val target = showerPageTarget?.takeIf { it.snCode == snCode && it.currentOrder() != null } ?: run {
-            toastMessage = "原订单已变化，请刷新设备"
-            return
-        }
+        // 页面目标失效（订单号迟到补上、记录被刷新重建等）但这台设备仍有活跃订单记录时，
+        // 按 snCode 重新捕获当前记录再停——不能只弹一句「已变化」就把用户晾在出水状态里。
+        val target = showerPageTarget?.takeIf { it.snCode == snCode && it.currentOrder() != null }
+            ?: ShowerOrderTarget.capture(snCode)?.takeIf { it.currentOrder() != null }
+                ?.also { showerPageTarget = it }
+            ?: run {
+                toastMessage = "原订单已变化，请刷新设备"
+                return
+            }
 
         if (usesBluetoothForStop(snCode, bleSession?.snCode, PrefsHelper.isBleDevice(snCode) ||
                 selectedDevice?.let { it.snCode == snCode && it.needsBluetoothControl } == true)) {
@@ -1450,6 +1455,16 @@ class MainViewModel : ViewModel() {
             return
         }
 
+        stopCloudShower(target)
+    }
+
+    /**
+     * 云端关阀：用水页「停止」与首页「结束使用」（活跃订单卡片 / 设备详情）共用同一份
+     * 关阀 + 结算 + 通知逻辑。首页调用时不在用水页，[finishShower] 只清记录与刷新，
+     * 金额仍由下面的结算协程 toast + 通知告知；未确认 / 失败时保留活跃订单，入口还在，可重试。
+     */
+    private fun stopCloudShower(target: ShowerOrderTarget) {
+        val snCode = target.snCode
         val deviceName = target.currentOrder()?.deviceName.orEmpty().ifEmpty { "热水器" }
         isStopping = true
         // 关阀等待状态确认期间，通知也显示「正在结束」。
@@ -1471,9 +1486,8 @@ class MainViewModel : ViewModel() {
                 }
 
                 // ⚠️ 没确认到设备停了（多半是断网，关阀请求压根没发出去）——
-                // **不能退出使用页**。这一页上的「停止」是用户唯一的停止入口，
-                // 退出去就等于把他扔在一个「以为停了、其实还在扣钱」的状态里，
-                // 而且他想再停一次都找不到按钮。留在这里，让他能重试。
+                // **不能退出使用页 / 清掉活跃订单**。退出去就等于把他扔在一个
+                // 「以为停了、其实还在扣钱」的状态里。保留原地与首页卡片，让他能重试。
                 if (outcome is CloseOutcome.Unconfirmed) {
                     toastMessage = "关闭结果未确认，设备可能仍在出水"
                     AppLogger.w("停止用水未确认：${outcome.message}")
@@ -1528,7 +1542,9 @@ class MainViewModel : ViewModel() {
                 checkKickEx(e)
                 toastMessage = "停止洗澡失败，请检查网络后重试"
             } finally {
-                if (showerPageTarget?.sameOrderAs(target) == true) isStopping = false
+                // 首页发起时没有用水页目标，同样要收掉 isStopping，否则之后所有启停都被挡住；
+                // 若期间用水页正停另一台设备（isShowering 且目标不同），不抢清它的标志。
+                if (!isShowering || showerPageTarget?.sameOrderAs(target) == true) isStopping = false
                 if (isActive && target.currentOrder() != null) {
                     appContext?.let { ShowerWatchService.refreshNotification(it, target) }
                 }
@@ -1537,11 +1553,12 @@ class MainViewModel : ViewModel() {
     }
 
     /**
-     * 首页「使用中」卡片直接结束用水。
+     * 首页直接结束用水（活跃订单卡片「结束使用」 / 设备详情「结束用水」）。
      *
      * 不走 [restoreShowerScreen]：恢复流程要为云端表核对订单号，而蓝牙表在部分项目里
-     * 根本不返回订单号，用户就会被卡在「进不了用水页」也「停不了」之间。关阀只依赖
-     * MAC 与设备状态，所以这里直接复用通知栏/小组件已经在用的 [stopBleShower]。
+     * 根本不返回订单号，用户就会被卡在「进不了用水页」也「停不了」之间。蓝牙表直接复用
+     * 通知栏/小组件已经在用的 [stopBleShower]；云端表走与用水页相同的 [stopCloudShower]，
+     * 不必先进用水页才能停。
      */
     fun stopDeviceFromHome(snCode: String, deviceUsesBluetooth: Boolean) {
         if (snCode.isBlank() || isStopping) return
@@ -1551,11 +1568,11 @@ class MainViewModel : ViewModel() {
             return
         }
         val ble = deviceUsesBluetooth || PrefsHelper.isBleDevice(snCode)
-        if (!usesBluetoothForStop(snCode, bleSession?.snCode, ble)) {
-            toastMessage = "请在用水页结束这次用水"
-            return
+        if (usesBluetoothForStop(snCode, bleSession?.snCode, ble)) {
+            stopBleShower(target)
+        } else {
+            stopCloudShower(target)
         }
-        stopBleShower(target)
     }
 
     /** 结束该订单。重连使用独立连接，避免断开另一台设备的会话。 */

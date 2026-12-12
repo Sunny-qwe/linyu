@@ -74,4 +74,15 @@ class OrderUsageStatusTest {
         val idle = BaseResponse<OrderStatus>(success = true, data = null)
         assertEquals(OrderPresence.Ended(), idle.orderPresence("SN-1", "original"))
     }
+
+    @Test
+    fun `unknown presence still closes with the locally known order number`() {
+        // 状态查不到不等于没在出水：本地握有原订单号就照常下发关阀，之后再复核。
+        assertEquals("original", closeOrderNo(OrderPresence.Unknown, "original"))
+        assertEquals("original", closeOrderNo(OrderPresence.Original("original"), "stale"))
+        // 连订单号都没有才无从下发；已结束的订单不再下发。
+        assertNull(closeOrderNo(OrderPresence.Unknown, ""))
+        assertNull(closeOrderNo(OrderPresence.Unknown, " "))
+        assertNull(closeOrderNo(OrderPresence.Ended(), "original"))
+    }
 }

@@ -25,7 +25,7 @@ fun DeviceDetailDialog(
     isOwner: Boolean = false,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
-    /** 首页直接结束用水；仅蓝牙表、且订单归属当前账号时传入。 */
+    /** 首页直接结束用水；云端与蓝牙表都行，仅订单归属当前账号时传入。 */
     onStop: (() -> Unit)? = null,
     /** 「结束并开始」：设备正被别人使用时强制换单；仅「忽略蓝牙占用」插件开启时传入。 */
     onForceStart: (() -> Unit)? = null,
@@ -110,8 +110,8 @@ fun DeviceDetailDialog(
                         Text("结束并开始", color = AppColors.Accent, fontWeight = FontWeight.Medium)
                     }
                 }
-                // 蓝牙表：允许从首页直接关阀，不必先进用水页——部分项目拿不到订单号，
-                // 恢复流程会被挡住，这个按钮是那条路上唯一的出口。
+                // 允许从首页直接关阀，不必先进用水页——蓝牙表部分项目拿不到订单号，
+                // 恢复流程会被挡住；云端表同样可直接结束。
                 if (onStop != null && isActive && isOwner) {
                     TextButton(onClick = { onStop(); onDismiss() }) {
                         Text("结束用水", color = AppColors.Warning, fontWeight = FontWeight.Medium)

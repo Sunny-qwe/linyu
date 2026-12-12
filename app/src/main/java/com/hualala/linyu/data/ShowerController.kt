@@ -364,13 +364,16 @@ object ShowerController {
 
         // 关阀前先保留开阀时间，停机确认后会清零。
         val startTime = PrefsHelper.getStartedAt(snCode)
-        val initial = orderPresence(snCode, original?.orderNo.orEmpty().ifBlank { orderNo }, auth)
+        val localOrderNo = original?.orderNo.orEmpty().ifBlank { orderNo }
+        val initial = orderPresence(snCode, localOrderNo, auth)
         ProjectAuthRepository.requireCurrent(session)
         if (initial is OrderPresence.Ended) {
             clearClosedTarget(snCode, target)
             return CloseOutcome.Closed(startTime, replacingOrderOwner = initial.replacingOrderOwner)
         }
-        val orderNoResolved = (initial as? OrderPresence.Original)?.orderNo
+        // 状态未知但本地握有原订单号时仍下发关阀，再走下面的复核确认（见 closeOrderNo）；
+        // 只有连订单号都没有时才报未确认。复核不过仍是 Unconfirmed，不假报成功。
+        val orderNoResolved = closeOrderNo(initial, localOrderNo)
             ?: return CloseOutcome.Unconfirmed(startTime, "当前订单未确认，请稍后重试")
 
         ProjectAuthRepository.requireCurrent(session)

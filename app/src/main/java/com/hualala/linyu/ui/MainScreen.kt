@@ -340,12 +340,16 @@ fun MainScreen(
                     if (active) viewModel.restoreShowerScreen(phone, restoreTarget)
                     else viewModel.startShower(phone)
                 },
-                // 蓝牙表在部分项目拿不到订单号，恢复用水会被挡在用水页之外；
-                // 允许从首页直接把阀关掉，避免用户被卡在「进不去也停不了」。
-                onStop = if (active && viewModel.isOwner &&
-                    (device.needsBluetoothControl || PrefsHelper.isBleDevice(device.snCode))
-                ) {
-                    { viewModel.stopDeviceFromHome(device.snCode, true) }
+                // 允许从首页直接结束本机用水（云端与蓝牙表都行）：蓝牙表在部分项目拿不到
+                // 订单号，恢复用水会被挡在用水页之外；云端表也不必先进用水页才能停。
+                // 仅订单归属当前账号时开放，避免关掉别人的用水。
+                onStop = if (active && viewModel.isOwner) {
+                    {
+                        viewModel.stopDeviceFromHome(
+                            device.snCode,
+                            device.needsBluetoothControl || PrefsHelper.isBleDevice(device.snCode)
+                        )
+                    }
                 } else null,
                 // 「结束并开始」仅对蓝牙表开放，绝不触碰 4G 云端表。
                 onForceStart = if (InstalledPlugins.isInstalled(InstalledPlugins.BLE_IGNORE_OCCUPIED) &&
@@ -631,8 +635,23 @@ private fun ActiveOrderCard(order: com.hualala.linyu.model.ActiveOrder, viewMode
                 }
             }
             val restoreTarget = ShowerOrderTarget.capture(order)
-            Button(onClick = { viewModel.restoreShowerScreen(phone, restoreTarget) }, shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = AppColors.Accent)) { Text("恢复") }
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { viewModel.restoreShowerScreen(phone, restoreTarget) }, shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = AppColors.Accent)) { Text("恢复") }
+                // 不进用水页也能直接结束（云端与蓝牙表都行）；仅本机订单开放，
+                // 关阀未确认时活跃订单保留，这张卡片与按钮还在，可重试。
+                if (viewModel.isOwnerFor(order.snCode)) {
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.stopDeviceFromHome(order.snCode, PrefsHelper.isBleDevice(order.snCode))
+                        },
+                        enabled = !viewModel.isStopping,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(0.8.dp, AppColors.Warning),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = AppColors.Warning)
+                    ) { Text("结束使用") }
+                }
+            }
         }
     }
 }
