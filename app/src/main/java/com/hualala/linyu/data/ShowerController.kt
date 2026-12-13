@@ -68,6 +68,23 @@ sealed interface OpenOutcome {
     }
 }
 
+/** 「中断别人占用并开始使用」（云端）的结果 */
+sealed interface InterruptOutcome {
+    /** 对方会话已结束（或设备本来就空闲），自己的开启已走完 [OpenOutcome] 流程 */
+    data class Started(val outcome: OpenOutcome) : InterruptOutcome
+
+    /**
+     * 没能结束对方会话：服务端拒绝、拿不到对方订单号、或复核期内仍被占。
+     * 这是如实结果——上层据此提供「等空闲后自动开始」，绝不能当成功处理。
+     */
+    data class Rejected(val message: String, val expireRemainSec: Long?) : InterruptOutcome
+
+    /** 查到占用的是自己的订单，拒绝走中断路径（自己的用水用正常结束/恢复） */
+    data object OwnSession : InterruptOutcome
+
+    data class Failed(val message: String) : InterruptOutcome
+}
+
 internal sealed interface WidgetReconcileResult {
     data class Running(val target: ShowerOrderTarget) : WidgetReconcileResult
     data object Resolved : WidgetReconcileResult
@@ -330,6 +347,112 @@ object ShowerController {
             PrefsHelper.setAutoDisconRemain(snCode, autoDiscon)
         }
         return OpenOutcome.Opened(autoDiscon)
+    }
+
+    /** 查一次设备占用归属，供「等空闲自动开始」轮询。查询失败返回 [Occupancy.Unknown]。 */
+    internal suspend fun occupancyOf(snCode: String, device: DeviceInfo? = null): Occupancy = try {
+        val auth = ProjectAuthRepository.forDevice(snCode, device).fields()
+        NetworkModule.apiService.queryUsingSafe(snCode = snCode, auth = auth).occupancy(snCode)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        Occupancy.Unknown
+    }
+
+    /**
+     * 中断别人占用并开始自己的用水（云端 4G 表）。
+     *
+     * 云端没有已知的强制结束/抢占接口（见 API-qzxy.md），唯一能试的是拿
+     * `queryUsing` 回的对方 orderNo 调普通 `closeOrder`——服务端是否接受
+     * 结束他人订单未经实测。所以流程是：查归属 → 试关 → 复核设备真的空闲
+     * → 才开自己的；任何一步不成立都如实返回 [InterruptOutcome.Rejected]，
+     * 由上层提供等空闲自动开始，绝不假报已中断。
+     *
+     * 安全边界：占用是自己的订单（或本地有这台的活跃订单）时直接拒绝，
+     * 自己的会话永远不走这条路；对方的结算由服务端在关单时处理，
+     * 本机不碰结算逻辑。
+     */
+    suspend fun interruptOthersAndOpen(
+        snCode: String,
+        device: DeviceInfo? = null,
+        onProgress: (String) -> Unit = {}
+    ): InterruptOutcome {
+        require(snCode.isNotBlank()) { "snCode 不能为空" }
+        if (device?.needsBluetoothControl == true) {
+            return InterruptOutcome.Failed(UNSUPPORTED_DEVICE_MESSAGE)
+        }
+        if (isRunning(snCode)) return InterruptOutcome.OwnSession
+        val session = NetworkModule.session()
+        val auth = try { ProjectAuthRepository.forDevice(snCode, device).fields() }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { return InterruptOutcome.Failed(e.message ?: "设备账户不可用") }
+
+        onProgress("正在确认设备占用情况…")
+        val first = try {
+            NetworkModule.apiService.queryUsingSafe(snCode = snCode, auth = auth)
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { return InterruptOutcome.Failed("设备状态查询失败，请检查网络后重试") }
+        ProjectAuthRepository.requireCurrent(session)
+
+        val others = when (val occ = first.occupancy(snCode)) {
+            Occupancy.Idle -> return InterruptOutcome.Started(openValve(snCode, device))
+            is Occupancy.Own -> return InterruptOutcome.OwnSession
+            Occupancy.Unknown -> return InterruptOutcome.Failed("无法确认设备占用归属，请刷新后重试")
+            is Occupancy.Others -> occ
+        }
+        val otherOrderNo = others.orderNo
+            ?: return InterruptOutcome.Rejected(
+                "服务器没有提供对方的订单号，无法代为结束对方会话",
+                others.expireRemainSec
+            )
+
+        onProgress("正在结束对方会话…")
+        var serverMessage: String? = null
+        try {
+            val close = NetworkModule.apiService.closeOrderSafe(
+                snCode = snCode, orderNo = otherOrderNo, auth = auth
+            )
+            ProjectAuthRepository.requireCurrent(session)
+            if (!close.success && close.errorCode != 307 &&
+                close.displayMessage?.contains("已在") != true
+            ) {
+                serverMessage = close.displayMessage
+            }
+            AppLogger.i("中断他人占用：closeOrder success=${close.success} errorCode=${close.errorCode} msg=${close.displayMessage}")
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) {
+            // 请求结果未知，靠下面的状态复核定论，不直接判失败
+            serverMessage = "结束请求发送失败"
+        }
+
+        // 复核：只有服务端明确空闲才开自己的；变成自己的单（竞态下已恢复）也交回正常开启流程。
+        // 被另一笔他人订单替换说明刚空闲就被别人抢先，如实拒绝。
+        onProgress("正在确认设备已空闲…")
+        var lastExpire = others.expireRemainSec
+        repeat(12) { attempt ->
+            if (attempt > 0) delay(1_000)
+            val occ = try {
+                NetworkModule.apiService.queryUsingSafe(snCode = snCode, auth = auth).occupancy(snCode)
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { Occupancy.Unknown }
+            ProjectAuthRepository.requireCurrent(session)
+            when (occ) {
+                Occupancy.Idle, is Occupancy.Own ->
+                    return InterruptOutcome.Started(openValve(snCode, device))
+                is Occupancy.Others -> {
+                    lastExpire = occ.expireRemainSec ?: lastExpire
+                    if (occ.orderNo != null && occ.orderNo != otherOrderNo) {
+                        return InterruptOutcome.Rejected("设备刚空闲就已被其他人开始使用", lastExpire)
+                    }
+                }
+                Occupancy.Unknown -> Unit
+            }
+        }
+        return InterruptOutcome.Rejected(
+            serverMessage?.let { "服务器未结束对方会话（$it）" }
+                ?: "服务器未结束对方会话，设备仍被占用",
+            lastExpire
+        )
     }
 
     /**

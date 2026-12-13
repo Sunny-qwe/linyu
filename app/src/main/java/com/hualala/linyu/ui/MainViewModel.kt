@@ -32,6 +32,8 @@ import com.hualala.linyu.data.CampusBalanceUpdate
 import com.hualala.linyu.data.BillHistoryCache
 import com.hualala.linyu.data.BleArbiter
 import com.hualala.linyu.data.CloseOutcome
+import com.hualala.linyu.data.InterruptOutcome
+import com.hualala.linyu.data.Occupancy
 import com.hualala.linyu.data.OpenOutcome
 import com.hualala.linyu.data.ProjectAuthRepository
 import com.hualala.linyu.data.deviceInUse
@@ -175,6 +177,128 @@ class MainViewModel : ViewModel() {
 
     fun dismissForceReplace() {
         forceReplaceDevice = null
+    }
+
+    /** 云端中断被服务器拒绝后暂存，等用户决定是否等空闲自动开始。非 null 即弹窗显示中。 */
+    var interruptRejected by mutableStateOf<InterruptRejectedInfo?>(null)
+        private set
+
+    /** 正在等设备空闲后自动开始的设备；非 null 即等待弹窗显示中，可取消。 */
+    var waitingFreeDevice by mutableStateOf<DeviceInfo?>(null)
+        private set
+    var waitingFreeHint by mutableStateOf<String?>(null)
+        private set
+    private var waitFreeJob: Job? = null
+
+    data class InterruptRejectedInfo(
+        val device: DeviceInfo,
+        val message: String,
+        val expireRemainSec: Long?
+    )
+
+    /**
+     * 中断别人占用并开始使用（云端表）。界面层已做二次确认。
+     * 服务器拒绝时不假报成功，弹框提供等空闲自动开始。
+     */
+    fun interruptOthersAndStart(phone: String) {
+        if (isShowering || isStartingShower || isStopping) return
+        val device = selectedDevice ?: return
+        val snCode = device.snCode
+        if (snCode.isNullOrBlank()) { showerError = ShowerError("设备信息不完整", ShowerErrorKind.BAD_DEVICE); return }
+        if (ShowerController.isRunning(snCode) || isOwnerFor(snCode)) {
+            toastMessage = "这是你自己的用水，请用结束用水或恢复使用"
+            return
+        }
+        isStartingShower = true
+        sessionScope().launch {
+            try {
+                showerError = null
+                showerSnCode = snCode
+                if (!autoDeductBeforeOpening(device, snCode)) return@launch
+                mqttManager?.connect(phone)
+                when (val result = ShowerController.interruptOthersAndOpen(snCode, device) { bleProgress = it }) {
+                    is InterruptOutcome.Started -> handleCloudOpenOutcome(result.outcome, device, snCode, null)
+                    is InterruptOutcome.Rejected -> {
+                        mqttManager?.disconnect()
+                        ownerBySn[snCode] = false
+                        interruptRejected = InterruptRejectedInfo(device, result.message, result.expireRemainSec)
+                    }
+                    InterruptOutcome.OwnSession -> {
+                        mqttManager?.disconnect()
+                        toastMessage = "这是你自己的用水，请用结束用水或恢复使用"
+                        refreshDeviceStatus(device.snCode, device)
+                    }
+                    is InterruptOutcome.Failed -> {
+                        mqttManager?.disconnect()
+                        showerError = ShowerError(result.message, ShowerErrorKind.NETWORK)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                checkKickEx(e)
+                if (!isShowering) showerError = ShowerError(e.message ?: "网络错误", ShowerErrorKind.NETWORK)
+            } finally {
+                bleProgress = null
+                isStartingShower = false
+            }
+        }
+    }
+
+    fun dismissInterruptRejected() { interruptRejected = null }
+
+    /** 等设备空闲后自动开始：每 5 秒查一次，最长等 10 分钟，可随时取消。 */
+    fun waitForFreeAndStart(phone: String) {
+        val info = interruptRejected ?: return
+        interruptRejected = null
+        val device = info.device
+        waitingFreeDevice = device
+        waitingFreeHint = com.hualala.linyu.data.formatExpireRemain(info.expireRemainSec)
+            ?.let { "对方预计还剩 $it" }
+        waitFreeJob?.cancel()
+        waitFreeJob = sessionScope().launch {
+            val deadline = System.currentTimeMillis() + 10 * 60_000L
+            try {
+                while (System.currentTimeMillis() < deadline) {
+                    delay(5_000)
+                    if (waitingFreeDevice?.snCode != device.snCode) return@launch
+                    when (val occ = ShowerController.occupancyOf(device.snCode, device)) {
+                        Occupancy.Idle -> {
+                            waitingFreeDevice = null
+                            waitingFreeHint = null
+                            selectedDevice = device
+                            toastMessage = "设备已空闲，正在为你开启"
+                            startShower(phone)
+                            return@launch
+                        }
+                        is Occupancy.Own -> {
+                            waitingFreeDevice = null
+                            waitingFreeHint = null
+                            toastMessage = "设备上已是你的用水记录，请刷新后恢复使用"
+                            refreshDeviceStatus(device.snCode, device)
+                            return@launch
+                        }
+                        is Occupancy.Others -> {
+                            waitingFreeHint = com.hualala.linyu.data.formatExpireRemain(occ.expireRemainSec)
+                                ?.let { "对方预计还剩 $it" }
+                        }
+                        Occupancy.Unknown -> Unit
+                    }
+                }
+                waitingFreeDevice = null
+                waitingFreeHint = null
+                toastMessage = "等待超时，设备仍被占用，可稍后再试"
+            } catch (e: CancellationException) {
+                throw e
+            }
+        }
+    }
+
+    fun cancelWaitForFree() {
+        waitFreeJob?.cancel()
+        waitFreeJob = null
+        waitingFreeDevice = null
+        waitingFreeHint = null
     }
 
     /**
@@ -903,7 +1027,7 @@ class MainViewModel : ViewModel() {
                     return@launch
                 }
                 if (forceReplace) {
-                    showerError = ShowerError("仅蓝牙水表支持强制结束当前用水", ShowerErrorKind.BAD_DEVICE)
+                    showerError = ShowerError("云端设备请用「中断并使用」结束他人占用", ShowerErrorKind.BAD_DEVICE)
                     return@launch
                 }
 
@@ -912,69 +1036,7 @@ class MainViewModel : ViewModel() {
                 mqttManager?.connect(phone)
                 val outcome = ShowerController.openValve(snCode, device, restoreTarget = restoreTarget)
 
-                when (outcome) {
-                    is OpenOutcome.Resumed -> {
-                        syncActiveOrdersFromPrefs()
-                        // 恢复订单：从持久化恢复自动关停剩余时间
-                        enterShowerState(outcome.orderNo, snCode, device, PrefsHelper.getAutoDisconRemain(snCode))
-                    }
-
-                    is OpenOutcome.Opened -> {
-                        syncActiveOrdersFromPrefs()
-                        val orderNo = ShowerController.activeOrderFor(snCode)?.orderNo?.takeIf { it.isNotBlank() }
-                        enterShowerState(orderNo, snCode, device, outcome.autoDiscon)
-                        if (orderNo == null) startOrderPoll(snCode)
-                    }
-
-                    /**
-                     * 设备被别人用着。
-                     *
-                     * App 内正常情况下走不到这里——设备详情弹窗早就用 `isOwner`
-                     * 把按钮置灰了。留着这个分支是为了：万一以后从别的入口绕进来
-                     * （比如扫码头、小组件深链），也不会把别人的订单当成自己的。
-                     */
-                    is OpenOutcome.InUseByOthers -> {
-                        if (restoreTarget != null && !ShowerController.isRunning(snCode)) {
-                            syncActiveOrdersFromPrefs()
-                            ownerBySn[snCode] = false
-                            invalidateFinancialFreshness()
-                            refreshWidgets()
-                        }
-                        if (restoreTarget == null) showerError = ShowerError(outcome.message, ShowerErrorKind.IN_USE_BY_OTHERS)
-                        else toastMessage = com.hualala.linyu.utils.UserFeedback.message(outcome.message)
-                        mqttManager?.disconnect()
-                    }
-
-                    is OpenOutcome.Failed -> {
-                        if (restoreTarget != null && !ShowerController.isRunning(snCode)) {
-                            syncActiveOrdersFromPrefs()
-                            ownerBySn.remove(snCode)
-                            invalidateFinancialFreshness()
-                            refreshWidgets()
-                        }
-                        // 306「设备不在线」：**这台很可能就是蓝牙表**（云端到不了它）。
-                        // 弹框问用户要不要改用手机蓝牙——这是唯一可靠的判别方式：
-                        // 服务端不给字段、参考项目也不判断，只有用户站在设备旁才知道。
-                        if (restoreTarget == null && outcome.errorCode == ERROR_DEVICE_OFFLINE &&
-                            device.macAddress.isNotBlank()
-                        ) {
-                            bleRetryDevice = device
-                        }
-                        if (restoreTarget == null) showerError = ShowerError(outcome.message, ShowerErrorKind.SERVER_REJECTED)
-                        else toastMessage = outcome.message
-                        checkKick(outcome.kickHint)
-                        mqttManager?.disconnect()
-                    }
-
-                    OpenOutcome.Unknown -> {
-                        // 开阀请求已受理，轮询结束后仍无确认，保持未知状态。
-                        showerError = ShowerError(
-                            "开启结果未确认，请检查是否出水，勿重复开启",
-                            ShowerErrorKind.UNKNOWN_RESULT
-                        )
-                        mqttManager?.disconnect()
-                    }
-                }
+                handleCloudOpenOutcome(outcome, device, snCode, restoreTarget)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -983,6 +1045,78 @@ class MainViewModel : ViewModel() {
                     showerError = ShowerError(e.message ?: "网络错误", ShowerErrorKind.NETWORK)
                 }
             } finally { isStartingShower = false }
+        }
+    }
+
+    /** 云端开启结果的统一处理：正常开启与「中断别人占用」共用，避免两份状态逻辑漂移。 */
+    private fun handleCloudOpenOutcome(
+        outcome: OpenOutcome,
+        device: DeviceInfo,
+        snCode: String,
+        restoreTarget: ShowerOrderTarget?
+    ) {
+        when (outcome) {
+            is OpenOutcome.Resumed -> {
+                syncActiveOrdersFromPrefs()
+                // 恢复订单：从持久化恢复自动关停剩余时间
+                enterShowerState(outcome.orderNo, snCode, device, PrefsHelper.getAutoDisconRemain(snCode))
+            }
+
+            is OpenOutcome.Opened -> {
+                syncActiveOrdersFromPrefs()
+                val orderNo = ShowerController.activeOrderFor(snCode)?.orderNo?.takeIf { it.isNotBlank() }
+                enterShowerState(orderNo, snCode, device, outcome.autoDiscon)
+                if (orderNo == null) startOrderPoll(snCode)
+            }
+
+            /**
+             * 设备被别人用着。
+             *
+             * App 内正常情况下走不到这里——设备详情弹窗早就用 `isOwner`
+             * 把按钮置灰了。留着这个分支是为了：万一以后从别的入口绕进来
+             * （比如扫码头、小组件深链），也不会把别人的订单当成自己的。
+             */
+            is OpenOutcome.InUseByOthers -> {
+                if (restoreTarget != null && !ShowerController.isRunning(snCode)) {
+                    syncActiveOrdersFromPrefs()
+                    ownerBySn[snCode] = false
+                    invalidateFinancialFreshness()
+                    refreshWidgets()
+                }
+                if (restoreTarget == null) showerError = ShowerError(outcome.message, ShowerErrorKind.IN_USE_BY_OTHERS)
+                else toastMessage = com.hualala.linyu.utils.UserFeedback.message(outcome.message)
+                mqttManager?.disconnect()
+            }
+
+            is OpenOutcome.Failed -> {
+                if (restoreTarget != null && !ShowerController.isRunning(snCode)) {
+                    syncActiveOrdersFromPrefs()
+                    ownerBySn.remove(snCode)
+                    invalidateFinancialFreshness()
+                    refreshWidgets()
+                }
+                // 306「设备不在线」：**这台很可能就是蓝牙表**（云端到不了它）。
+                // 弹框问用户要不要改用手机蓝牙——这是唯一可靠的判别方式：
+                // 服务端不给字段、参考项目也不判断，只有用户站在设备旁才知道。
+                if (restoreTarget == null && outcome.errorCode == ERROR_DEVICE_OFFLINE &&
+                    device.macAddress.isNotBlank()
+                ) {
+                    bleRetryDevice = device
+                }
+                if (restoreTarget == null) showerError = ShowerError(outcome.message, ShowerErrorKind.SERVER_REJECTED)
+                else toastMessage = outcome.message
+                checkKick(outcome.kickHint)
+                mqttManager?.disconnect()
+            }
+
+            OpenOutcome.Unknown -> {
+                // 开阀请求已受理，轮询结束后仍无确认，保持未知状态。
+                showerError = ShowerError(
+                    "开启结果未确认，请检查是否出水，勿重复开启",
+                    ShowerErrorKind.UNKNOWN_RESULT
+                )
+                mqttManager?.disconnect()
+            }
         }
     }
 
@@ -1109,11 +1243,8 @@ class MainViewModel : ViewModel() {
                 bleOccupiedSn.add(snCode)
                 ownerBySn[snCode] = false
                 releaseBle()
-                if (InstalledPlugins.isInstalled(InstalledPlugins.BLE_IGNORE_OCCUPIED)) {
-                    forceReplaceDevice = device
-                } else {
-                    showerError = ShowerError(result.message, ShowerErrorKind.IN_USE_BY_OTHERS)
-                }
+                // 直接弹二次确认让用户决定是否中断占用，不再要求先装插件
+                forceReplaceDevice = device
             }
 
             is BleShowerController.OpenOutcome.Failed -> {

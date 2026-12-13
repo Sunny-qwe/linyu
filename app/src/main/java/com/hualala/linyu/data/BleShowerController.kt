@@ -288,10 +288,7 @@ object BleShowerController {
                         ))
                     }
                 }
-                if (InstalledPlugins.isInstalled(InstalledPlugins.BLE_IGNORE_OCCUPIED)) {
-                    return OpenOutcome.Occupied("上次开启结果未确认且设备当前非空闲，是否强制结束当前用水并重新开启？")
-                }
-                return OpenOutcome.Unconfirmed("上次开启结果仍未确认，请检查设备或在官方客户端核对")
+                return OpenOutcome.Occupied("上次开启结果未确认且设备当前非空闲，是否中断当前用水并重新开启？")
             }
             // 2026-10-22 真机实测：0x22 关阀并重连后，水表在「刚关阀→生成待结算记录」过渡态
             // 首次 0x23 可能不回包（同一条 GATT 连接稍等重发即通），不能一超时就立刻拆连接重连。
@@ -380,9 +377,8 @@ object BleShowerController {
                     // 2. 关阀后若有消费记录，水表硬件必然进入 state=3/6（待采集结算态，而非直接回 0）！
                     //    此时必须走 0x85 采集 → 上传 → 0x86 写回清掉设备记录，再断开重连拿到全新 randomNumber；
                     // 3. 只有确认新连接上 state == 0 后，才向服务端申请我们自己的 rateOrder。
-                    if (!InstalledPlugins.isInstalled(InstalledPlugins.BLE_IGNORE_OCCUPIED)) {
-                        return OpenOutcome.Failed("请先在插件管理里安装「抢占开阀（开发中）」，再结束他人用水")
-                    }
+                    // 关阀帧（0x22）与订单归属无关，设备侧直接执行；入口的二次确认
+                    // 已在界面层完成，这里不再要求安装插件。
                     if (st.state != STATE_PENDING_SETTLE && st.state != STATE_PENDING_SETTLE_ALT) {
                         onProgress("正在关闭当前用水阀门…")
                         AppLogger.w("蓝牙强制换单：设备 state=${st.state}，先发 0x22 结束当前用水")
@@ -441,12 +437,7 @@ object BleShowerController {
                 } else {
                     // 严禁在 state != 0 时直接向服务端申请 rateOrder：实测设备运行态拒收 0x21（8s 超时），
                     // 服务端却已建单扣预扣，会直接制造挂单。必须走二次确认的「结束并开始」(forceReplace)。
-                    val msg = if (InstalledPlugins.isInstalled(InstalledPlugins.BLE_IGNORE_OCCUPIED)) {
-                        "设备当前正在使用中，是否结束当前用水并重新开启？"
-                    } else {
-                        "设备当前正在使用中。若前一位已用完未关水，可在「我的」页插件管理中安装「抢占开阀（开发中）」后结束当前用水并开启"
-                    }
-                    return OpenOutcome.Occupied(msg)
+                    return OpenOutcome.Occupied("设备当前正在使用中，是否中断当前用水并重新开启？")
                 }
             }
 

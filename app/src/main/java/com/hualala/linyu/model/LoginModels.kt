@@ -76,7 +76,13 @@ data class OrderStatus(
     val orderNo: String? = null,
     val state: Int? = null,
     val snCode: String? = null,
-    val isOwner: Boolean? = null
+    val isOwner: Boolean? = null,
+    /**
+     * 预计到期信息。本人订单实测为 null；他人订单是否填充、是剩余秒数还是
+     * 到期时刻未经实测。用 String 接住数字/日期两种形态，解释见
+     * `expireRemainSeconds`——解释不了就不显示，绝不猜。
+     */
+    val expireTimes: String? = null
 )
 
 data class BillItem(

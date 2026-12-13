@@ -351,13 +351,17 @@ fun MainScreen(
                         )
                     }
                 } else null,
-                // 「结束并开始」仅对蓝牙表开放，绝不触碰 4G 云端表。
-                onForceStart = if (InstalledPlugins.isInstalled(InstalledPlugins.BLE_IGNORE_OCCUPIED) &&
-                    (device.needsBluetoothControl || PrefsHelper.isBleDevice(device.snCode)) &&
-                    active && !viewModel.isOwner
-                ) {
-                    { viewModel.startShower(phone, forceReplace = true) }
+                // 「中断并使用」：被别人占用时开放。蓝牙表走直连关阀换单，
+                // 云端表试着结束对方订单（服务器可能拒绝，拒绝后可等空闲自动开始）。
+                // 本人订单绝不走这条路（active && !isOwner 才传入）。
+                onForceStart = if (active && !viewModel.isOwner) {
+                    if (device.needsBluetoothControl || PrefsHelper.isBleDevice(device.snCode)) {
+                        { viewModel.startShower(phone, forceReplace = true) }
+                    } else {
+                        { viewModel.interruptOthersAndStart(phone) }
+                    }
                 } else null,
+                forceStartViaBle = device.needsBluetoothControl || PrefsHelper.isBleDevice(device.snCode),
                 isFavorite = favorite != null,
                 onFavorite = {
                     if (favorite != null) viewModel.removeFavorite(favorite.key)
@@ -515,16 +519,16 @@ fun MainScreen(
         )
     }
 
-    // 蓝牙连接实测设备处于非空闲占用态，且已安装「忽略蓝牙占用」插件：直接弹二次确认，一键走强制换单
+    // 蓝牙连接实测设备处于非空闲占用态：直接弹二次确认，一键中断占用换单
     viewModel.forceReplaceDevice?.let {
         ScreenCenteredAlertDialog(
             onDismissRequest = { viewModel.dismissForceReplace() },
-            title = { Text("结束当前用水并重新开启？", fontWeight = FontWeight.Bold) },
+            title = { Text("中断对方占用并开始使用？", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
                     "检测到该蓝牙水表当前未结束（例如前一位用完未关水，或设备有遗留记录）。" +
-                        "继续将通过蓝牙关闭阀门、清理设备上一笔记录后开始你的用水；若现场确实有人正在用水，对方出水会被立即中断。" +
-                        "请确认现场无人使用后再继续。",
+                        "将结束对方会话并开始你的用水：通过蓝牙关闭阀门、清理上一笔记录后开始你的计费。" +
+                        "对方可能还在洗，请确认现场无人使用后再继续。",
                     color = AppColors.TextSecondary,
                     lineHeight = 20.sp
                 )
@@ -534,11 +538,62 @@ fun MainScreen(
                     onClick = { viewModel.confirmForceReplace(phone) },
                     colors = ButtonDefaults.buttonColors(containerColor = AppColors.Warning)
                 ) {
-                    Text("结束并开始")
+                    Text("中断并使用")
                 }
             },
             dismissButton = {
                 TextButton(onClick = { viewModel.dismissForceReplace() }) { Text("取消") }
+            }
+        )
+    }
+
+    // 云端中断被服务器拒绝：如实说明，提供等空闲后自动开始
+    viewModel.interruptRejected?.let { info ->
+        val remain = com.hualala.linyu.data.formatExpireRemain(info.expireRemainSec)
+        ScreenCenteredAlertDialog(
+            onDismissRequest = { viewModel.dismissInterruptRejected() },
+            title = { Text("无法中断对方占用", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    info.message + "。" +
+                        (remain?.let { "对方预计还剩 $it。" } ?: "") +
+                        "可以等设备空闲后自动为你开启（最长等 10 分钟，可随时取消）。",
+                    color = AppColors.TextSecondary,
+                    lineHeight = 20.sp
+                )
+            },
+            confirmButton = {
+                Button(onClick = { viewModel.waitForFreeAndStart(phone) }) {
+                    Text("等空闲自动开始")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissInterruptRejected() }) { Text("取消") }
+            }
+        )
+    }
+
+    // 等待设备空闲
+    viewModel.waitingFreeDevice?.let { device ->
+        ScreenCenteredAlertDialog(
+            onDismissRequest = { viewModel.cancelWaitForFree() },
+            title = { Text("等待设备空闲", fontWeight = FontWeight.Bold) },
+            text = {
+                Column {
+                    Text(
+                        "正在等待「${device.displayName}」空闲，空闲后会自动为你开启。",
+                        color = AppColors.TextSecondary,
+                        lineHeight = 20.sp
+                    )
+                    viewModel.waitingFreeHint?.let {
+                        Spacer(Modifier.height(6.dp))
+                        Text(it, color = AppColors.TextSecondary, lineHeight = 20.sp)
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { viewModel.cancelWaitForFree() }) { Text("取消等待") }
             }
         )
     }

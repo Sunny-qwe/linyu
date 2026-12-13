@@ -27,8 +27,10 @@ fun DeviceDetailDialog(
     onConfirm: () -> Unit,
     /** 首页直接结束用水；云端与蓝牙表都行，仅订单归属当前账号时传入。 */
     onStop: (() -> Unit)? = null,
-    /** 「结束并开始」：设备正被别人使用时强制换单；仅「忽略蓝牙占用」插件开启时传入。 */
+    /** 「中断并使用」：设备被别人占用时结束对方会话并开始自己的；仅占用且非本人时传入。 */
     onForceStart: (() -> Unit)? = null,
+    /** 中断走蓝牙直连还是云端，决定确认文案（云端可能被服务器拒绝）。 */
+    forceStartViaBle: Boolean = false,
     isFavorite: Boolean = false,
     onFavorite: (() -> Unit)? = null
 ) {
@@ -107,7 +109,7 @@ fun DeviceDetailDialog(
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (onForceStart != null) {
                     TextButton(onClick = { confirmForceStart = true }) {
-                        Text("结束并开始", color = AppColors.Accent, fontWeight = FontWeight.Medium)
+                        Text("中断并使用", color = AppColors.Accent, fontWeight = FontWeight.Medium)
                     }
                 }
                 // 允许从首页直接关阀，不必先进用水页——蓝牙表部分项目拿不到订单号，
@@ -122,16 +124,22 @@ fun DeviceDetailDialog(
         }
     )
 
-    // 「结束并开始」会先通过蓝牙关闭当前阀门，必须二次确认——点错了会把正在用水的人直接停掉，
-    // 没有撤销入口；设备上的消费记录不会由本机代为结算，而是在后续连接时补结算。
+    // 「中断并使用」会结束对方会话，必须二次确认——对方可能还在洗，点错了会把人直接停掉，
+    // 没有撤销入口。对方结算由服务端/设备侧处理，本机不代为结算。
     if (confirmForceStart) {
         AlertDialog(
             onDismissRequest = { confirmForceStart = false },
-            title = { Text("结束当前用水并重新开启？") },
+            title = { Text("中断对方占用并开始使用？") },
             text = {
                 Text(
-                    "这会立即通过蓝牙关闭该设备阀门，确认回到空闲后开始你的计费。" +
-                        "若现场确实有人正在用水，对方出水会被直接中断。请确认现场无人使用后再继续。"
+                    if (forceStartViaBle) {
+                        "将结束对方会话并开始你的用水：通过蓝牙关闭该设备阀门、清理上一笔记录后开始你的计费。" +
+                            "对方可能还在洗，请确认现场无人使用后再继续。"
+                    } else {
+                        "将结束对方会话并开始你的用水。" +
+                            "对方可能还在洗，请确认现场无人使用后再继续。" +
+                            "若服务器不允许结束他人订单，会如实提示，并可选择等设备空闲后自动开始。"
+                    }
                 )
             },
             confirmButton = {
@@ -139,7 +147,7 @@ fun DeviceDetailDialog(
                     confirmForceStart = false
                     onForceStart?.invoke()
                     onDismiss()
-                }) { Text("结束并开始", color = AppColors.Warning, fontWeight = FontWeight.Medium) }
+                }) { Text("中断并使用", color = AppColors.Warning, fontWeight = FontWeight.Medium) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmForceStart = false }) { Text("取消") }
