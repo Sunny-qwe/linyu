@@ -56,15 +56,23 @@ private suspend fun Call<ResponseBody>.awaitString(): String {
     }
 }
 
+private fun parseErrorCode(obj: com.google.gson.JsonObject): Int {
+    val el = obj.get("errorCode") ?: return 0
+    if (el.isJsonNull || !el.isJsonPrimitive) return 0
+    val raw = el.asString.trim()
+    return raw.toIntOrNull() ?: raw.toDoubleOrNull()?.takeIf { it.isFinite() }?.toInt() ?: 0
+}
+
 private fun <T> parse(json: String, dataClass: Class<T>): BaseResponse<T> {
     val obj = JsonParser().parse(json).asJsonObject
-    val success = obj.get("success")?.asBoolean ?: false
-    val errorCode = obj.get("errorCode")?.asInt ?: 0
+    val success = obj.get("success")?.takeIf { !it.isJsonNull }?.asBoolean ?: false
+    val errorCode = parseErrorCode(obj)
     val errorMessage = obj.get("errorMessage")?.let { if (it.isJsonNull) null else it.asString }
     val msg = obj.get("msg")?.let { if (it.isJsonNull) null else it.asString }
     val dataElement = obj.get("data")
     val data: T? = if (dataElement != null && !dataElement.isJsonNull) {
-        gson.fromJson(dataElement, dataClass)
+        if (success) gson.fromJson(dataElement, dataClass)
+        else runCatching { gson.fromJson(dataElement, dataClass) }.getOrNull()
     } else null
     return BaseResponse(success, data, errorCode, errorMessage, msg)
 }
@@ -75,8 +83,8 @@ private fun <T> parseList(
     include: (JsonElement) -> Boolean = { true }
 ): BaseResponse<List<T>> {
     val obj = JsonParser().parse(json).asJsonObject
-    val success = obj.get("success")?.asBoolean ?: false
-    val errorCode = obj.get("errorCode")?.asInt ?: 0
+    val success = obj.get("success")?.takeIf { !it.isJsonNull }?.asBoolean ?: false
+    val errorCode = parseErrorCode(obj)
     val errorMessage = obj.get("errorMessage")?.let { if (it.isJsonNull) null else it.asString }
     val msg = obj.get("msg")?.let { if (it.isJsonNull) null else it.asString }
     val dataElement = obj.get("data")

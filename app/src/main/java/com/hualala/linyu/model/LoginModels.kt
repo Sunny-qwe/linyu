@@ -10,7 +10,7 @@ data class BaseResponse<T>(
     val msg: String? = null
 ) {
     val displayMessage: String?
-        get() = errorMessage ?: msg
+        get() = errorMessage?.takeIf { it.isNotBlank() } ?: msg?.takeIf { it.isNotBlank() }
 }
 
 data class LoginData(
