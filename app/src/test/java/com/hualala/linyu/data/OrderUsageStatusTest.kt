@@ -85,6 +85,9 @@ class OrderUsageStatusTest {
         assertNull(closeOrderNo(OrderPresence.Unknown, ""))
         assertNull(closeOrderNo(OrderPresence.Unknown, " "))
         assertNull(closeOrderNo(OrderPresence.Ended(), "original"))
+    }
+
+    @Test
     fun `already-closed closeOrder message helper recognizes closed replies`() {
         assertTrue(isAlreadyClosedCloseOrderMessage("订单已结束"))
         assertTrue(isAlreadyClosedCloseOrderMessage("设备已关闭，请刷新"))
