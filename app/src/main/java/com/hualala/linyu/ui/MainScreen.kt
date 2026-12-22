@@ -394,7 +394,11 @@ fun MainScreen(
             onDismissRequest = { viewModel.clearShowerError() },
             title = {
                 Text(
-                    if (bills.isEmpty()) "开阀失败" else "开阀失败 · 有未扣账单",
+                    when {
+                        bills.isNotEmpty() -> "开阀失败 · 有未扣账单"
+                        err.kind == ShowerErrorKind.UNKNOWN_RESULT -> "开启结果未确认"
+                        else -> "开阀失败"
+                    },
                     fontWeight = FontWeight.Bold
                 )
             },
@@ -502,7 +506,7 @@ fun MainScreen(
             },
             text = {
                 Text(
-                    "云端开启失败。若设备支持蓝牙控制，请靠近设备后重试。",
+                    "云端开启失败，可靠近设备尝试蓝牙开启",
                     color = AppColors.TextSecondary,
                     lineHeight = 20.sp
                 )
@@ -526,9 +530,7 @@ fun MainScreen(
             title = { Text("中断对方占用并开始使用？", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "检测到该蓝牙水表当前未结束（例如前一位用完未关水，或设备有遗留记录）。" +
-                        "将结束对方会话并开始你的用水：通过蓝牙关闭阀门、清理上一笔记录后开始你的计费。" +
-                        "对方可能还在洗，请确认现场无人使用后再继续。",
+                    "将强制关阀并清理上笔记录后开始计费",
                     color = AppColors.TextSecondary,
                     lineHeight = 20.sp
                 )

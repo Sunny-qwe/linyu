@@ -82,7 +82,7 @@ fun DeviceDetailDialog(
                 if (isBle) {
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        "使用期间请保持蓝牙开启并留在设备附近，以便结束用水。",
+                        "使用时请保持蓝牙开启并靠近设备",
                         fontSize = 13.sp,
                         color = AppColors.TextSecondary,
                         lineHeight = 18.sp
@@ -133,12 +133,10 @@ fun DeviceDetailDialog(
             text = {
                 Text(
                     if (forceStartViaBle) {
-                        "将结束对方会话并开始你的用水：通过蓝牙关闭该设备阀门、清理上一笔记录后开始你的计费。" +
-                            "对方可能还在洗，请确认现场无人使用后再继续。"
+                        "将通过蓝牙强制关阀、清理上一笔记录后开始你的计费"
                     } else {
                         "将结束对方会话并开始你的用水。" +
-                            "对方可能还在洗，请确认现场无人使用后再继续。" +
-                            "若服务器不允许结束他人订单，会如实提示，并可选择等设备空闲后自动开始。"
+                            "若服务器不允许结束他人订单，会如实提示，并可等设备空闲后自动开始。"
                     }
                 )
             },
