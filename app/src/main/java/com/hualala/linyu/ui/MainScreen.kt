@@ -332,8 +332,8 @@ fun MainScreen(
     if (viewModel.showDeviceDetail) {
         viewModel.selectedDevice?.let { device ->
             val favorite = viewModel.favoriteFor(device)
-            val active = viewModel.isDeviceActive(device.snCode)
-            val restoreTarget = if (active) ShowerOrderTarget.capture(device.snCode) else null
+            val active = viewModel.isDeviceActive(device.snCode.orEmpty())
+            val restoreTarget = if (active) ShowerOrderTarget.capture(device.snCode.orEmpty()) else null
             DeviceDetailDialog(device, active, viewModel.isOwner,
                 onDismiss = { viewModel.showDeviceDetail = false },
                 onConfirm = {
@@ -346,8 +346,8 @@ fun MainScreen(
                 onStop = if (active && viewModel.isOwner) {
                     {
                         viewModel.stopDeviceFromHome(
-                            device.snCode,
-                            device.needsBluetoothControl || PrefsHelper.isBleDevice(device.snCode)
+                            device.snCode.orEmpty(),
+                            device.needsBluetoothControl || PrefsHelper.isBleDevice(device.snCode.orEmpty())
                         )
                     }
                 } else null,
@@ -355,7 +355,7 @@ fun MainScreen(
                 // 云端表试着结束对方订单（服务器可能拒绝，拒绝后可等空闲自动开始）。
                 // 本人订单绝不走这条路（active && !isOwner 才传入）。
                 onForceStart = if (active && !viewModel.isOwner) {
-                    if (device.needsBluetoothControl || PrefsHelper.isBleDevice(device.snCode)) {
+                    if (device.needsBluetoothControl || PrefsHelper.isBleDevice(device.snCode.orEmpty())) {
                         { viewModel.startShower(phone, forceReplace = true) }
                     } else {
                         { viewModel.interruptOthersAndStart(phone) }
@@ -365,7 +365,7 @@ fun MainScreen(
                 isFavorite = favorite != null,
                 onFavorite = {
                     if (favorite != null) viewModel.removeFavorite(favorite.key)
-                    else viewModel.addFavorite(device.macAddress, device)
+                    else viewModel.addFavorite(device.macAddress.orEmpty(), device)
                 })
         }
     }
@@ -382,7 +382,8 @@ fun MainScreen(
 
         // 金额是服务端给的**字符串**，解析不出来时**不能悄悄按 0 算**：
         // 这张弹窗存在的唯一目的就是「会动钱，再停一下」，数字失真就失去意义了
-        val amounts = bills.map { it.consumeMoney?.toDoubleOrNull() }
+        // NaN/Infinity/0/负数都不是可代扣金额，按无法确认处理（见 MoneyFormat）
+        val amounts = bills.map { MoneyFormat.deductibleAmount(it.consumeMoney) }
         val total = amounts.sumOf { it ?: 0.0 }
         val amountKnown = amounts.all { it != null }
 
@@ -723,7 +724,7 @@ private fun LazyListScope.favoriteDeviceItems(viewModel: MainViewModel, editing:
     itemsIndexed(favorites, key = { _, favorite -> "favorite:${favorite.key}" }) { index, favorite ->
         val info = favorite.device
         HomeDeviceCard(
-            info.displayName, info.macAddress, info.typeEmoji,
+            info.displayName, info.macAddress.orEmpty(), info.typeEmoji,
             modifier = Modifier.alpha(if (visible) 1f else 0.45f),
             onClick = if (editing) null else { { viewModel.openFavorite(favorite) } }
         ) {
