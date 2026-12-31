@@ -361,7 +361,7 @@ fun MainScreen(
                         { viewModel.interruptOthersAndStart(phone) }
                     }
                 } else null,
-                forceStartViaBle = device.needsBluetoothControl || PrefsHelper.isBleDevice(device.snCode),
+                forceStartViaBle = device.needsBluetoothControl || PrefsHelper.isBleDevice(device.snCode.orEmpty()),
                 isFavorite = favorite != null,
                 onFavorite = {
                     if (favorite != null) viewModel.removeFavorite(favorite.key)

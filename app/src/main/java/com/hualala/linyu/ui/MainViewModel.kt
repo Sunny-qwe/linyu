@@ -226,7 +226,7 @@ class MainViewModel : ViewModel() {
                     InterruptOutcome.OwnSession -> {
                         mqttManager?.disconnect()
                         toastMessage = "这是你自己的用水，请用结束用水或恢复使用"
-                        refreshDeviceStatus(device.snCode, device)
+                        refreshDeviceStatus(device.snCode.orEmpty(), device)
                     }
                     is InterruptOutcome.Failed -> {
                         mqttManager?.disconnect()
@@ -262,7 +262,7 @@ class MainViewModel : ViewModel() {
                 while (System.currentTimeMillis() < deadline) {
                     delay(5_000)
                     if (waitingFreeDevice?.snCode != device.snCode) return@launch
-                    when (val occ = ShowerController.occupancyOf(device.snCode, device)) {
+                    when (val occ = ShowerController.occupancyOf(device.snCode.orEmpty(), device)) {
                         Occupancy.Idle -> {
                             waitingFreeDevice = null
                             waitingFreeHint = null
@@ -275,7 +275,7 @@ class MainViewModel : ViewModel() {
                             waitingFreeDevice = null
                             waitingFreeHint = null
                             toastMessage = "设备上已是你的用水记录，请刷新后恢复使用"
-                            refreshDeviceStatus(device.snCode, device)
+                            refreshDeviceStatus(device.snCode.orEmpty(), device)
                             return@launch
                         }
                         is Occupancy.Others -> {
@@ -1106,7 +1106,7 @@ class MainViewModel : ViewModel() {
                 // 弹框问用户要不要改用手机蓝牙——这是唯一可靠的判别方式：
                 // 服务端不给字段、参考项目也不判断，只有用户站在设备旁才知道。
                 if (restoreTarget == null && outcome.errorCode == ERROR_DEVICE_OFFLINE &&
-                    device.macAddress.isNotBlank()
+                    !device.macAddress.isNullOrBlank()
                 ) {
                     bleRetryDevice = device
                 }
